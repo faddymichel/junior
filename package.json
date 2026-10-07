@@ -1,0 +1,33 @@
+{
+  "name": "@faddymichel/junior",
+  "version": "1.0.0",
+  "description": "",
+  "keywords": [
+  ],
+  "homepage": "https://github.com/faddymichel/junior#readme",
+  "bugs": {
+    "url": "https://github.com/faddymichel/junior/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faddymichel/junior.git"
+  },
+  "license": "Unlicense",
+  "author": "Faddy Michel <faddymichel@gmail.com> (https://github.com/faddymichel#README)",
+  "type": "module",
+  "main": "server.js",
+  "exports": {
+    ".": "./index.js",
+    "./*": "./*.js"
+  },
+  "bin": "./server.js",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.131.0",
+    "@google/genai": "^2.27.0",
+    "openai": "^7.5.0"
+  },
+  "allowScripts": {
+    "protobufjs@7.6.5": true,
+    "@google/genai@2.27.0": true
+  }
+}
