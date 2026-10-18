@@ -33,7 +33,12 @@ return;
 }
 
 // every path the user gives is read and written relative to the repository root
-const root = this .#git ( [ 'rev-parse', '--show-toplevel' ] ) .trimEnd ();
+const root = this .#root ();
+
+// we only work on files the repository already tracks
+for ( const file of files )
+if ( ! this .#tracked ( root, file ) )
+throw `Junior: "${ file }" is not in the repository, I give up!`;
 
 // collect the current content of each file the user asked for
 const sources = {};
@@ -91,6 +96,10 @@ const written = [];
 
 for ( const [ file, output ] of Object .entries ( edits ) ) {
 
+// the model is not allowed to invent files the repository does not track
+if ( ! this .#tracked ( root, file ) )
+throw `Junior: "${ file }" is not in the repository, I give up!`;
+
 writeFileSync ( this .#resolve ( root, file ), output );
 
 written .push ( file );
@@ -112,6 +121,49 @@ if ( status !== 0 )
 throw `Junior: "git ${ argv .join ( ' ' ) }" failed!\n${ ( stderr ?? '' ) .toString () }`;
 
 return stdout .toString ();
+
+};
+
+// find the repository root, giving up when we are not inside a working repository
+#root () {
+
+let root;
+
+try {
+
+root = this .#git ( [ 'rev-parse', '--show-toplevel' ] ) .trimEnd ();
+
+} catch {
+
+throw 'Junior: this is not a git repository, I give up!';
+
+}
+
+if ( root === '' )
+throw 'Junior: this is not a git repository, I give up!';
+
+return root;
+
+};
+
+// ask git whether it tracks the file, anything outside the repository is a no
+#tracked ( root, file ) {
+
+let path;
+
+try {
+
+path = this .#resolve ( root, file );
+
+} catch {
+
+return false;
+
+}
+
+const { status } = command ( 'git', [ 'ls-files', '--error-unmatch', '--', path ], { cwd: root } );
+
+return status === 0;
 
 };
 
