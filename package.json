@@ -17,7 +17,7 @@
   "type": "module",
   "main": "server.js",
   "exports": {
-    ".": "./index.scratch.js",
+    ".": "./index.js",
     "./*": "./*.js"
   },
   "bin": "./server.js",

@@ -2,111 +2,251 @@ import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import OpenAI from 'openai';
 import { spawnSync as command } from 'node:child_process';
-import { parse } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 export default class Junior {
 
 #defaults = [ '--ignore-submodules', '--untracked-files=no' ];
-#files;
 
-#path = parse ( new URL ( import .meta .url ) .pathname ) .dir;
-#instructions = command ( 'cat', [ this .#path + '/instructions.md' ] ) .stdout .toString ();
+#instructions = readFileSync ( new URL ( './instructions.md', import .meta .url ), 'utf8' );
+
+#maxTokens = Number ( process .env [ 'JUNIOR_MAX_TOKENS' ] ) || 32000;
+
+#provider = process .env [ 'JUNIOR_PROVIDER' ] ?? 'claude';
 
 async main ( ... argv ) {
 
-command ( 'git', [ 'add', '--all' ] );
+const dryRun = argv .includes ( '--dry-run' );
+const pathspec = argv .filter ( entry => entry !== '--dry-run' );
 
-const { status, stdout, stderr } = command ( 'git', [
+const root = this .#git ( [ 'rev-parse', '--show-toplevel' ] ) .trimEnd ();
+const files = this .#status ( pathspec );
 
-'status',
-'--short',
-... this .#defaults,
-... argv
+if ( files .length === 0 ) {
 
-] );
+console .log ( 'Junior: nothing to work on!' );
 
-if ( status !== 0 )
-throw stderr .toString ();
+return;
 
-const files = this .#files = stdout .toString ()
-.trimEnd ()
-.split ( '\n' )
-.map ( entry => entry .slice ( 3 ) );
+}
 
-const input = {};
+const sources = {};
 
 for ( const file of files )
-input [ file ] = command ( 'cat', [ file ] ) .stdout .toString ();
+sources [ file ] = readFileSync ( this .#resolve ( root, file ), 'utf8' );
+
+const input = JSON .stringify ( {
+
+instructions: this .#instructions,
+files: sources,
+commit: `={ write a title for your commit }=
+
+${ files .map ( file => `* ${ file }: ={ write what you edited in this file }=` ) .join ( '\n' ) }`
+
+} );
+
+let edits, commit;
 
 try {
 
-const response = await this .claude ( JSON .stringify ( {
+const response = await this .#ask ( input );
 
-insstructions: this .#instructions,
-files: input,
-commit: `={ write a title for your commit }=
-
-${ this .#files .map ( file => `* ${ file }: ={ write what you edited in this file }=` ) .join ( '\n' ) }`
-
-} ) );
-
-console .log ( response );
-
-const output = JSON .parse ( response );
-const { files, commit } = output;
-
-for ( const [ file, input ] of Object .entries ( files ) )
-command ( 'bash', [ '-c', `cat - > ${ file }` ], { input } );
-
-command ( 'git', [ 'add', '--all' ] );
-command ( 'git', [ 'commit', '-m', commit ] );
+( { files: edits, commit } = this .#parse ( response ) );
 
 } catch ( error ) {
 
-throw `Junior: my mind is not working well!
-${ error .toString () }`;
+throw `Junior: my mind is not working well!\n${ error }`;
+
+}
+
+if ( dryRun ) {
+
+console .log ( commit );
+
+for ( const file of Object .keys ( edits ) )
+console .log ( `* ${ file }` );
+
+return;
+
+}
+
+const written = [];
+
+for ( const [ file, output ] of Object .entries ( edits ) ) {
+
+writeFileSync ( this .#resolve ( root, file ), output );
+
+written .push ( file );
+
+}
+
+this .#git ( [ 'add', '--', ... written ] );
+this .#git ( [ 'commit', '-m', commit ] );
+
+};
+
+#git ( argv, options = {} ) {
+
+const { status, stdout, stderr } = command ( 'git', argv, options );
+
+if ( status !== 0 )
+throw `Junior: "git ${ argv .join ( ' ' ) }" failed!\n${ ( stderr ?? '' ) .toString () }`;
+
+return stdout .toString ();
+
+};
+
+#status ( pathspec ) {
+
+const raw = this .#git ( [
+
+'-c',
+'core.quotePath=false',
+'status',
+'--short',
+'-z',
+... this .#defaults,
+... pathspec
+
+] );
+
+const entries = raw .split ( '\0' );
+const files = [];
+
+for ( let index = 0; index < entries .length; index ++ ) {
+
+const entry = entries [ index ];
+
+if ( entry === '' )
+continue;
+
+const state = entry .slice ( 0, 2 );
+const file = entry .slice ( 3 );
+
+// a rename or a copy is followed by its original path
+if ( state [ 0 ] === 'R' || state [ 0 ] === 'C' )
+index ++;
+
+// a deleted file has nothing left to read
+if ( state [ 0 ] === 'D' || state [ 1 ] === 'D' )
+continue;
+
+if ( file !== '' )
+files .push ( file );
+
+}
+
+return files;
+
+};
+
+#resolve ( root, file ) {
+
+const path = resolve ( root, file );
+const inside = relative ( root, path );
+
+if ( inside === '' || inside .startsWith ( '..' ) || isAbsolute ( inside ) )
+throw `Junior: I refuse to touch "${ file }", it is outside the repository!`;
+
+return path;
+
+};
+
+#parse ( response ) {
+
+let text = ( response ?? '' ) .trim ()
+.replace ( /^```(?:json)?\s*/i, '' )
+.replace ( /\s*```$/, '' )
+.trim ();
+
+const start = text .indexOf ( '{' );
+const end = text .lastIndexOf ( '}' );
+
+if ( start === -1 || end === -1 || end < start )
+throw 'the response holds no JSON object';
+
+text = text .slice ( start, end + 1 );
+
+const output = JSON .parse ( text );
+
+if ( output === null || typeof output !== 'object' )
+throw 'the response is not an object';
+
+const { files, commit } = output;
+
+if ( files === null || typeof files !== 'object' )
+throw '"files" is not an object';
+
+for ( const [ file, input ] of Object .entries ( files ) )
+if ( typeof input !== 'string' )
+throw `"files.${ file }" is not a string`;
+
+if ( typeof commit !== 'string' || commit .trim () === '' )
+throw '"commit" is not a non-empty string';
+
+return { files, commit };
+
+};
+
+#ask ( input ) {
+
+switch ( this .#provider ) {
+
+case 'claude':
+return this .claude ( input );
+
+case 'gemini':
+return this .gemini ( input );
+
+case 'openAI':
+return this .openAI ( input );
+
+default:
+throw `Junior: I do not know the provider "${ this .#provider }"!`;
 
 }
 
 };
 
-#claude = new Anthropic ( { apiKey: process .env [ 'ANTHROPIC_API_KEY' ] } );
+#anthropic;
+
+get #claudeAPI () {
+
+return this .#anthropic ??= new Anthropic ( { apiKey: process .env [ 'ANTHROPIC_API_KEY' ] } );
+
+};
 
 claude ( content ) {
 
-return new Promise ( resolve => {
+return this .#claudeAPI .messages .stream ( {
 
-const contents = [];
-
-this .#claude .messages .stream ( {
-
-max_tokens: 128000,
+max_tokens: this .#maxTokens,
 messages: [ {
 
 role: 'user',
 content
 
 } ],
-model: "claude-opus-5"
-
-} ) .on ( 'contentBlock', content => {
-
-console .log ( content .text );
-
-contents .push ( content .text )
+model: 'claude-opus-5'
 
 } )
-.on ( 'message', () => resolve ( contents .join ( '\n' ) ) );
-
-} );
+.on ( 'text', text => process .stderr .write ( text ) )
+.finalText ();
 
 };
 
-#gemini = new GoogleGenAI ( {} );
+#google;
+
+get #geminiAPI () {
+
+return this .#google ??= new GoogleGenAI ( {} );
+
+};
 
 gemini ( contents ) {
 
-return this .#gemini .models .generateContent ( {
+return this .#geminiAPI .models .generateContent ( {
 
 model: 'gemini-flash-latest',
 contents
@@ -115,14 +255,20 @@ contents
 
 };
 
-#openAI = new OpenAI;
+#open;
+
+get #openAIAPI () {
+
+return this .#open ??= new OpenAI;
+
+};
 
 openAI ( input ) {
 
-return this .#openAI .responses .create ( {
+return this .#openAIAPI .responses .create ( {
 
 model: 'gpt-5.2',
-instructions,
+instructions: this .#instructions,
 input
 
 } ) .then ( ( { output_text } ) => output_text );
