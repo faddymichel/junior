@@ -1,4 +1,5 @@
-**node_modules
-**package-lock.json
-**.swp
-**scratch
+**/node_modules
+**/*package-lock.json
+**/*.engineer
+**/*.scratch
+**/*.swp
